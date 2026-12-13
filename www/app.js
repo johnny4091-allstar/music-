@@ -1,6 +1,6 @@
 /* Tunely — a Spotify-style music player.
- * Music comes from Audius (free, full-length, no API key), live radio, Jamendo, the Internet Archive
- * (see sources.js) and files on your device.
+ * Music comes from Audius (free, full-length, no API key), YouTube (youtube.js), live radio, Jamendo,
+ * the Internet Archive (sources.js) and files on your device.
  */
 (() => {
   'use strict';
@@ -14,10 +14,15 @@
   const RADIO_TAGS = [['', 'Top stations'], ['top 40', 'Top 40'], ['pop', 'Pop'], ['hiphop', 'Hip-Hop'], ['rnb', 'R&B'], ['rock', 'Rock'],
     ['country', 'Country'], ['dance', 'Dance'], ['latin', 'Latin'], ['jazz', 'Jazz'], ['classical', 'Classical'], ['lofi', 'Lo-Fi'], ['news', 'News']];
   const SEARCH_SOURCES = [['audius', 'Audius'], ['jamendo', 'Jamendo'], ['archive', 'Internet Archive']];
+  const SOURCE_LABELS = { audius: 'Audius', youtube: 'YouTube', radio: 'Live radio', jamendo: 'Jamendo', archive: 'Internet Archive', local: 'Your files' };
+  // Background colour at the top of each page.
+  const HERO = { home: '#1f3d2c', search: '#262626', youtube: '#521520', radio: '#53280f', library: '#25254d', liked: '#3b2a8f', local: '#16394c' };
 
   const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
   const main = $('#main');
   const audio = $('#audio');
+  const body = document.body;
 
   // ---------- persistent state ----------
   const store = {
@@ -43,6 +48,7 @@
     searchSource: store.get('searchSource', 'audius'),
     host: null,
     visibleTracks: [],
+    context: '',
   };
 
   const save = () => {
@@ -60,8 +66,21 @@
     const s = Math.floor(sec % 60);
     return `${m}:${String(s).padStart(2, '0')}`;
   };
+  const fmtTotal = (tracks) => {
+    const sec = tracks.reduce((sum, t) => sum + (t.duration || 0), 0);
+    if (!sec) return '';
+    const h = Math.floor(sec / 3600);
+    const m = Math.round((sec % 3600) / 60);
+    return h ? `${h} hr ${m} min` : `${m} min`;
+  };
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  const icon = (name, cls = '') => `<svg class="ic${cls ? ' ' + cls : ''}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+  const setIcon = (btn, name) => { const use = btn?.querySelector('use'); if (use) use.setAttribute('href', '#i-' + name); };
+  const hue = (s) => { let h = 7; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
+  const tint = (s, light = 30) => `hsl(${hue(s)} 42% ${light}%)`;
   const isLiked = (t) => state.liked.some((x) => x.id === t.id);
   const current = () => state.queue[state.index];
+  const isPhone = () => matchMedia('(max-width: 760px)').matches;
 
   let toastTimer;
   function toast(msg) {
@@ -69,8 +88,21 @@
     el.textContent = msg;
     el.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
   }
+
+  // Shared building blocks for pages
+  const emptyState = (ic, title, text = '', extra = '') => `
+    <div class="empty-state empty">
+      <div class="es-icon">${icon(ic)}</div>
+      <div class="es-title">${esc(title)}</div>
+      ${text ? `<p>${text}</p>` : ''}${extra}
+    </div>`;
+  const skCards = (n = 6) => `<div class="grid">${'<div class="sk-card"><div class="sk sk-art"></div><div class="sk sk-line"></div><div class="sk sk-line short"></div></div>'.repeat(n)}</div>`;
+  const skRows = (n = 6) => `<div class="tracks">${'<div class="sk-row"><div class="sk sk-thumb"></div><div class="sk-lines"><div class="sk sk-line"></div><div class="sk sk-line short"></div></div></div>'.repeat(n)}</div>`;
+  const searchField = (id, placeholder, value = '', ic = 'search', type = 'search') => `
+    <label class="field">${icon(ic)}<input id="${id}" class="search-box" type="${type}" placeholder="${esc(placeholder)}" value="${esc(value)}" autocomplete="off" spellcheck="false"></label>`;
+  const viewTitle = (title, extra = '') => `<div class="view-head"><h1 class="view-title">${title}</h1>${extra}</div>`;
 
   // ---------- Audius API ----------
   async function getHost() {
@@ -119,6 +151,7 @@
     if (!list.length) return;
     state.queue = list.slice();
     state.index = startIndex;
+    state.context = state.view === 'home' ? 'Trending' : ($('#main h1')?.textContent.trim() || '');
     if (state.shuffle) shuffleQueueKeepingCurrent();
     await loadAndPlay();
   }
@@ -151,12 +184,13 @@
   }
 
   function showLive(live) {
-    seek.disabled = live;
-    seek.closest('.progress').classList.toggle('live', live);
+    body.classList.toggle('live', live);
+    $$('.js-seek').forEach((s) => { s.disabled = live; });
     if (live) {
-      seek.value = 0;
-      $('#cur-time').textContent = '';
-      $('#dur-time').textContent = '● LIVE';
+      $$('.js-seek').forEach((s) => { s.value = 0; paint(s); });
+      $$('.js-cur').forEach((el) => { el.textContent = ''; });
+      $$('.js-dur').forEach((el) => { el.textContent = '● LIVE'; });
+      $('#mini-bar').style.width = '100%';
     }
   }
 
@@ -170,8 +204,11 @@
   }
 
   const setPlayButton = (playing) => {
-    $('#play').textContent = playing ? '⏸' : '▶';
-    $('#play').title = playing ? 'Pause' : 'Play';
+    body.classList.toggle('is-playing', playing);
+    $$('.js-play').forEach((b) => {
+      setIcon(b, playing ? 'pause' : 'play');
+      b.title = playing ? 'Pause' : 'Play';
+    });
   };
 
   // ---------- YouTube (official embedded player; it must stay visible while playing) ----------
@@ -183,9 +220,10 @@
     yt.active = true;
     yt.listMode = !t.videoId && !!t.playlistId;
     ytPanel.classList.remove('hidden');
-    document.body.classList.add('yt-on');
+    body.classList.add('yt-on');
     showLive(false);
     updateNowPlaying();
+    placeYouTube();
     let player;
     try {
       player = await YouTube.ensurePlayer('yt-player');
@@ -211,7 +249,21 @@
     clearInterval(yt.timer);
     YouTube.player?.stopVideo?.();
     ytPanel.classList.add('hidden');
-    document.body.classList.remove('yt-on');
+    body.classList.remove('yt-on');
+    placeYouTube();
+  }
+
+  /** On phones, the full-screen player shows the YouTube video where the cover art would be. */
+  function placeYouTube() {
+    const box = $('#fp-art-box');
+    if (yt.active && body.classList.contains('np-open')) {
+      // offset* ignore the sheet's slide-in transform, so this is where the box ends up.
+      Object.assign(ytPanel.style, { top: box.offsetTop + 'px', left: box.offsetLeft + 'px', width: box.offsetWidth + 'px', height: box.offsetHeight + 'px', right: 'auto', bottom: 'auto' });
+      ytPanel.classList.add('in-fp');
+    } else {
+      ytPanel.removeAttribute('style');
+      ytPanel.classList.remove('in-fp');
+    }
   }
 
   YouTube.onState((s) => {
@@ -236,11 +288,7 @@
       if (yt.listMode) {
         // Playlist opened without an API key: show whatever song the player is on.
         const d = p.getVideoData?.() || {};
-        if (d.title) {
-          $('#np-title').textContent = d.title;
-          $('#np-artist').textContent = (d.author || 'YouTube').replace(/\s*-\s*Topic$/i, '') + ' · YouTube playlist';
-          $('#np-art').src = `https://i.ytimg.com/vi/${d.video_id}/hqdefault.jpg`;
-        }
+        if (d.title) setNowPlayingText(d.title, (d.author || 'YouTube').replace(/\s*-\s*Topic$/i, '') + ' · YouTube playlist', `https://i.ytimg.com/vi/${d.video_id}/hqdefault.jpg`);
       }
     } else if (s === 2) { // paused
       yt.playing = false;
@@ -261,11 +309,19 @@
     else if (state.queue.length > 1) setTimeout(() => next(true), 1200);
   });
 
+  // ---------- progress bars ----------
+  /** Range inputs draw their filled part from --p. */
+  const paint = (el) => el.style.setProperty('--p', ((el.value - el.min) / (el.max - el.min)) * 100 + '%');
+
   function showProgress(cur, dur) {
-    if (seeking) return;
-    seek.value = isFinite(dur) && dur > 0 ? Math.min(1000, (cur / dur) * 1000) : 0;
-    $('#cur-time').textContent = fmt(cur);
-    $('#dur-time').textContent = fmt(dur);
+    if (current()?.live) return;
+    const pct = isFinite(dur) && dur > 0 ? Math.min(1, cur / dur) : 0;
+    if (!seeking) {
+      $$('.js-seek').forEach((s) => { s.value = pct * 1000; paint(s); });
+      $$('.js-cur').forEach((el) => { el.textContent = fmt(cur); });
+    }
+    $$('.js-dur').forEach((el) => { el.textContent = fmt(dur); });
+    $('#mini-bar').style.width = pct * 100 + '%';
   }
 
   function next(auto = false) {
@@ -322,20 +378,26 @@
     else refreshLikeButtons();
   }
 
+  function setNowPlayingText(title, artist, art) {
+    $('#np-title').textContent = $('#fp-title').textContent = title;
+    $('#np-artist').textContent = $('#fp-artist').textContent = artist;
+    ['#np-art', '#fp-art'].forEach((sel) => {
+      const img = $(sel);
+      if (art) img.src = art; else img.removeAttribute('src');
+    });
+  }
+
   function updateNowPlaying() {
     const t = current();
-    $('#np-title').textContent = t ? t.title : 'Nothing playing';
-    $('#np-artist').textContent = t ? t.artist : 'Pick a song to start';
-    const art = $('#np-art');
-    if (t?.art) art.src = t.art; else art.removeAttribute('src');
-    const like = $('#np-like');
-    like.textContent = t && isLiked(t) ? '♥' : '♡';
-    like.classList.toggle('on', !!t && isLiked(t));
+    setNowPlayingText(t ? t.title : 'Nothing playing', t ? t.artist : 'Pick a song to start', t?.art || '');
+    const liked = !!t && isLiked(t);
+    $$('.js-like').forEach((b) => { setIcon(b, liked ? 'heart-fill' : 'heart'); b.classList.toggle('on', liked); b.title = liked ? 'Remove from Liked Songs' : 'Save to Liked Songs'; });
+    body.classList.toggle('has-track', !!t);
+    if (t) body.style.setProperty('--np-color', tint(t.artist + t.title, 22));
+    $('#fp-source').textContent = state.context || SOURCE_LABELS[t?.source] || 'Tunely';
     document.title = t ? `${t.title} · ${t.artist}` : 'Tunely';
 
-    document.querySelectorAll('.track').forEach((row) => {
-      row.classList.toggle('playing', !!t && row.dataset.id === t.id);
-    });
+    $$('.track').forEach((row) => row.classList.toggle('playing', !!t && row.dataset.id === t.id));
     renderQueue();
 
     if ('mediaSession' in navigator && t) {
@@ -348,37 +410,45 @@
   }
 
   function refreshLikeButtons() {
-    document.querySelectorAll('.track').forEach((row) => {
+    $$('.track').forEach((row) => {
       const t = state.visibleTracks[row.dataset.index];
       const btn = row.querySelector('.like');
       if (!t || !btn) return;
-      btn.textContent = isLiked(t) ? '♥' : '♡';
+      setIcon(btn, isLiked(t) ? 'heart-fill' : 'heart');
       btn.classList.toggle('on', isLiked(t));
     });
+    const count = $('#liked-count');
+    if (count) count.textContent = `Playlist · ${plural(state.liked.length, 'song')}`;
   }
 
   // ---------- views ----------
   function setView(view) {
     state.view = view;
-    document.querySelectorAll('[data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
+    $$('[data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
+    const p = view.startsWith('playlist:') ? state.playlists.find((x) => 'playlist:' + x.id === view) : null;
+    main.style.setProperty('--hero', p ? tint(p.name, 30) : HERO[view] || (view.startsWith('archive:') ? '#3d3a33' : '#2a2a2a'));
     render();
     main.scrollTop = 0;
   }
 
-  function trackRows(tracks, { removable = false } = {}) {
+  function artThumb(t, cls = 't-art') {
+    return `<div class="${cls}">${t.art ? `<img src="${esc(t.art)}" alt="" loading="lazy">` : icon(t.live ? 'radio' : 'note')}</div>`;
+  }
+
+  function trackRows(tracks, { removable = false, head = false } = {}) {
     state.visibleTracks = tracks;
     if (!tracks.length) return '';
     const cur = current();
-    return `<div class="tracks">${tracks.map((t, i) => `
+    return `<div class="tracks">${head ? `<div class="tracks-head"><span>#</span><span>Title</span><span></span><span>${icon('clock')}</span><span></span></div>` : ''}${tracks.map((t, i) => `
       <div class="track${cur && cur.id === t.id ? ' playing' : ''}" data-index="${i}" data-id="${esc(t.id)}">
-        <span class="t-num">${i + 1}</span>
+        <span class="t-num"><span class="n">${i + 1}</span>${icon('play', 'p')}<span class="eq"><i></i><i></i><i></i></span></span>
         <div class="t-main">
-          ${t.art ? `<img src="${esc(t.art)}" alt="" loading="lazy">` : '<img alt="">'}
-          <div class="t-text"><div class="t-title">${esc(t.title)}</div><div class="t-artist">${esc(t.artist)}</div></div>
+          ${artThumb(t)}
+          <div class="t-text"><div class="t-title">${esc(t.title)}</div><div class="t-artist">${t.source === 'youtube' ? '<span class="badge yt">YT</span>' : ''}${esc(t.artist)}</div></div>
         </div>
-        <button class="icon-btn like${isLiked(t) ? ' on' : ''}" data-action="like" title="Like">${isLiked(t) ? '♥' : '♡'}</button>
-        <span class="t-dur">${fmt(t.duration)}</span>
-        <button class="icon-btn" data-action="${removable ? 'remove' : 'add'}" title="${removable ? 'Remove from playlist' : 'Add to playlist'}">${removable ? '✕' : '＋'}</button>
+        <button class="icon-btn like${isLiked(t) ? ' on' : ''}" data-action="like" title="Like">${icon(isLiked(t) ? 'heart-fill' : 'heart')}</button>
+        <span class="t-dur">${t.live ? 'LIVE' : t.duration ? fmt(t.duration) : '–'}</span>
+        <button class="icon-btn" data-action="${removable ? 'remove' : 'add'}" title="${removable ? 'Remove from playlist' : 'Add to playlist'}">${icon(removable ? 'close' : 'plus-circle')}</button>
       </div>`).join('')}</div>`;
   }
 
@@ -386,11 +456,47 @@
     state.visibleTracks = tracks;
     return `<div class="grid">${tracks.map((t, i) => `
       <div class="card" data-index="${i}" data-id="${esc(t.id)}" role="button" tabindex="0">
-        ${t.art ? `<img src="${esc(t.art)}" alt="" loading="lazy">` : `<div class="ph">${t.live ? '📻' : '♪'}</div>`}
+        <div class="card-art${t.live ? ' contain' : ''}">
+          ${t.art ? `<img src="${esc(t.art)}" alt="" loading="lazy">` : `<div class="ph" style="background:${tint(t.title, 26)}">${icon(t.live ? 'radio' : 'note')}</div>`}
+          <button class="card-play" title="Play">${icon('play')}</button>
+        </div>
         <div class="card-title">${esc(t.title)}</div>
         <div class="card-sub">${esc(t.artist)}</div>
-        <button class="card-play" title="Play">▶</button>
       </div>`).join('')}</div>`;
+  }
+
+  /** A card that opens a page rather than playing. `art` is HTML for the square artwork. */
+  const openCard = (attrs, art, title, sub) => `
+    <div class="card" ${attrs} role="button" tabindex="0">
+      <div class="card-art">${art}</div>
+      <div class="card-title">${esc(title)}</div><div class="card-sub">${esc(sub)}</div>
+    </div>`;
+  const tile = (bg, ic) => `<div class="ph" style="background:${bg}">${icon(ic)}</div>`;
+  const LIKED_BG = 'linear-gradient(135deg,#4b1ff5,#9ab4e8)';
+
+  function playlistArt(p) {
+    const arts = [...new Set(p.tracks.map((t) => t.art).filter(Boolean))];
+    if (arts.length >= 4) return `<div class="mosaic">${arts.slice(0, 4).map((a) => `<img src="${esc(a)}" alt="" loading="lazy">`).join('')}</div>`;
+    if (arts.length) return `<img src="${esc(arts[0])}" alt="" loading="lazy">`;
+    return tile(`linear-gradient(135deg,${tint(p.name, 34)},${tint(p.name + 'x', 18)})`, 'note');
+  }
+
+  /** Header for playlist-like pages: big cover, title, details, then the actions. */
+  function listPage({ eyebrow, title, meta, cover, rows, emptyIcon = 'note', emptyTitle, emptyText = '', actions = '' }) {
+    return `
+      <header class="page-head">
+        <div class="cover">${cover}</div>
+        <div class="page-info">
+          <div class="eyebrow">${esc(eyebrow)}</div>
+          <h1 class="page-title${title.length > 26 ? ' long' : ''}">${esc(title)}</h1>
+          <div class="page-meta">${meta}</div>
+        </div>
+      </header>
+      <div class="action-row">
+        ${rows ? `<button class="big-play" data-action="play-all" title="Play">${icon('play')}</button>` : ''}
+        ${actions}
+      </div>
+      ${rows || emptyState(emptyIcon, emptyTitle, emptyText)}`;
   }
 
   let renderToken = 0;
@@ -402,28 +508,33 @@
     if (v === 'home') {
       const hour = new Date().getHours();
       const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+      const quick = [
+        ['liked', LIKED_BG, 'heart-fill', 'Liked Songs'],
+        ['youtube', 'linear-gradient(135deg,#ff2445,#8a0f22)', 'youtube', 'YouTube Music'],
+        ['radio', 'linear-gradient(135deg,#ff7a2f,#b8340f)', 'radio', 'Live Radio'],
+        ['local', 'linear-gradient(135deg,#2a8fbd,#174a66)', 'folder', 'Local Files'],
+      ].map(([view, bg, ic, name]) => `<button class="quick" data-view="${view}"><span class="q-art" style="background:${bg}">${icon(ic)}</span><span class="q-name">${name}</span></button>`)
+        .concat(state.playlists.slice(0, 4).map((p) => `<button class="quick" data-view="playlist:${esc(p.id)}"><span class="q-art">${playlistArt(p)}</span><span class="q-name">${esc(p.name)}</span></button>`));
       main.innerHTML = `
-        <h1>${greeting}</h1>
+        ${viewTitle(greeting)}
+        <div class="quick-grid">${quick.join('')}</div>
+        <div class="section-head"><h2>Trending${state.genre !== 'All' ? ' in ' + esc(state.genre) : ''}</h2><span class="section-sub">Full songs from Audius</span></div>
         <div class="chips">${GENRES.map((g) => `<button class="chip${g === state.genre ? ' active' : ''}" data-genre="${esc(g)}">${esc(g)}</button>`).join('')}</div>
-        <h2>Trending${state.genre !== 'All' ? ' in ' + esc(state.genre) : ''}</h2>
-        <div id="home-list" class="status">Loading…</div>
-        <h2>Explore more</h2>
+        <div id="home-list">${skCards(6)}</div>
+        <div class="section-head"><h2>More free music</h2></div>
         <div class="grid">
-          <div class="card" data-open="radio" role="button" tabindex="0"><div class="ph tile" style="background:linear-gradient(135deg,#e91429,#f59b23)">📻</div>
-            <div class="card-title">Live Radio</div><div class="card-sub">Top 40, hip-hop, country and more</div></div>
-          <div class="card" data-open="search" data-source="jamendo" role="button" tabindex="0"><div class="ph tile" style="background:linear-gradient(135deg,#0d72ea,#8d67ab)">🎸</div>
-            <div class="card-title">Jamendo</div><div class="card-sub">600,000+ independent songs</div></div>
-          <div class="card" data-open="search" data-source="archive" role="button" tabindex="0"><div class="ph tile" style="background:linear-gradient(135deg,#535353,#a0a0a0)">🏛️</div>
-            <div class="card-title">Internet Archive</div><div class="card-sub">Live concerts and classic recordings</div></div>
+          ${openCard('data-open="search" data-source="jamendo"', tile('linear-gradient(135deg,#1f7cf0,#7b4fc9)', 'disc'), 'Jamendo', '600,000+ independent songs')}
+          ${openCard('data-open="search" data-source="archive"', tile('linear-gradient(135deg,#6b6457,#2f2c27)', 'archive'), 'Internet Archive', 'Live concerts and classic recordings')}
+          ${openCard('data-open="radio"', tile('linear-gradient(135deg,#ff7a2f,#b8340f)', 'radio'), 'Live Radio', 'Top 40, hip-hop, country and more')}
         </div>`;
       try {
         // Audius tracks have no src; the home grid owns visibleTracks.
         const tracks = await trending(state.genre);
         if (stale()) return;
-        $('#home-list').outerHTML = tracks.length ? cards(tracks) : '<div class="empty">No tracks found.</div>';
+        $('#home-list').outerHTML = tracks.length ? cards(tracks) : emptyState('note', 'No tracks found', 'Try another genre.');
       } catch {
         if (stale()) return;
-        $('#home-list').innerHTML = "Couldn't reach Audius. Check your connection, or try <b>Live Radio</b> or <b>Local Files</b>.";
+        $('#home-list').outerHTML = emptyState('note', "Couldn't reach Audius", 'Check your connection, or try <b>Live Radio</b> or <b>Local Files</b>.');
       }
       return;
     }
@@ -431,57 +542,67 @@
     if (v === 'youtube') {
       const hasKey = !!YouTube.apiKey();
       main.innerHTML = `
-        <h1><span class="yt-logo">▶</span> YouTube Music</h1>
+        ${viewTitle(`<span class="yt-mark">${icon('youtube')}</span>YouTube Music`)}
         <div class="input-row">
-          <input id="yt-link" class="search-box" placeholder="Paste a YouTube or YouTube Music link (song, playlist or album)" autocomplete="off">
-          <button class="btn primary" data-action="yt-open">Play</button>
+          ${searchField('yt-link', 'Paste a YouTube or YouTube Music link', '', 'link', 'url')}
+          <button class="btn primary" data-action="yt-open">${icon('play')}Play</button>
         </div>
         ${hasKey ? `
-          <div class="input-row" style="margin-top:12px">
-            <input id="yt-search" class="search-box" type="search" placeholder="Search YouTube Music" value="${esc(state.ytQuery || '')}" autocomplete="off">
+          <div class="input-row">
+            ${searchField('yt-search', 'Search YouTube Music', state.ytQuery || '')}
             <button class="btn" data-action="yt-search">Search</button>
           </div>
-          <p class="muted">Search runs when you press Enter (the free key allows about 100 searches a day). <a href="#" data-action="yt-key-edit">Change API key</a></p>`
+          <p class="muted hint">Search runs when you press Enter. The free key allows about 100 searches a day. <a href="#" data-action="yt-key-edit">Change API key</a></p>`
         : youTubeSetup()}
-        <div id="yt-results">${state.yt ? `<h2>${esc(state.yt.title)}</h2>${trackRows(state.yt.tracks) || '<div class="empty">Nothing found.</div>'}` : ''}</div>`;
+        <div id="yt-results">${state.yt ? `<div class="section-head"><h2>${esc(state.yt.title)}</h2></div>${trackRows(state.yt.tracks) || emptyState('search', 'Nothing found')}` : ''}</div>`;
       if (!state.yt) state.visibleTracks = [];
-      if (state.yt?.tracks.length) $('#yt-results h2').insertAdjacentHTML('afterend', '<div class="header-row"><button class="big-play" data-action="play-all" title="Play all">▶</button></div>');
+      if (state.yt?.tracks.length) $('#yt-results .section-head').insertAdjacentHTML('beforeend', `<button class="big-play small" data-action="play-all" title="Play all">${icon('play')}</button>`);
       return;
     }
 
     if (v === 'radio') {
       const label = (RADIO_TAGS.find(([t]) => t === state.radioTag) || [, 'Stations'])[1];
       main.innerHTML = `
-        <h1>Live Radio</h1>
-        <input id="radio-input" class="search-box" type="search" placeholder="Search stations (e.g. BBC, KISS FM, jazz)" value="${esc(state.radioQuery || '')}" autocomplete="off">
+        ${viewTitle('Live Radio')}
+        ${searchField('radio-input', 'Search stations, e.g. BBC, KISS FM, jazz', state.radioQuery || '')}
         <div class="chips">${RADIO_TAGS.map(([t, l]) => `<button class="chip${!state.radioQuery && t === state.radioTag ? ' active' : ''}" data-radio-tag="${esc(t)}">${esc(l)}</button>`).join('')}</div>
-        <h2>${state.radioQuery ? `Stations matching “${esc(state.radioQuery)}”` : esc(label)}</h2>
-        <div id="radio-list" class="status">Tuning in…</div>`;
+        <div class="section-head"><h2>${state.radioQuery ? `Stations matching “${esc(state.radioQuery)}”` : esc(label)}</h2></div>
+        <div id="radio-list">${skCards(8)}</div>`;
       state.visibleTracks = [];
       try {
         const stations = await Sources.radioStations(state.radioQuery ? { name: state.radioQuery } : { tag: state.radioTag });
         if (stale()) return;
-        $('#radio-list').outerHTML = stations.length ? cards(stations) : '<div class="empty">No stations found.</div>';
+        $('#radio-list').outerHTML = stations.length ? cards(stations) : emptyState('radio', 'No stations found', 'Try a different name or genre.');
       } catch {
         if (stale()) return;
-        $('#radio-list').innerHTML = "Couldn't reach the radio directory. Check your connection.";
+        $('#radio-list').outerHTML = emptyState('radio', "Couldn't reach the radio directory", 'Check your connection and try again.');
       }
       return;
     }
 
     if (v.startsWith('archive:')) {
       const id = v.slice('archive:'.length);
-      main.innerHTML = `<h1>${esc(state.archiveTitle || 'Internet Archive')}</h1><div class="status">Loading…</div>`;
+      const cover = `<img src="https://archive.org/services/img/${encodeURIComponent(id)}" alt="">`;
+      main.innerHTML = listPage({ eyebrow: 'Recording', title: state.archiveTitle || 'Internet Archive', meta: 'Loading…', cover, rows: skRows(8) });
       state.visibleTracks = [];
       try {
         const item = await Sources.archiveItem(id);
         if (stale()) return;
-        main.innerHTML = listPage(item.title, ['Internet Archive', item.creator, `${item.tracks.length} tracks`].filter(Boolean).join(' · '),
-          trackRows(item.tracks), 'This recording has no playable MP3 files.',
-          `<button class="btn" data-view="search">‹ Back to search</button><a class="btn" href="https://archive.org/details/${encodeURIComponent(id)}" target="_blank" rel="noopener">View on archive.org</a>`);
+        const total = fmtTotal(item.tracks);
+        main.innerHTML = listPage({
+          eyebrow: 'Recording · Internet Archive',
+          title: item.title,
+          meta: [item.creator ? `<b>${esc(item.creator)}</b>` : '', plural(item.tracks.length, 'track'), total].filter(Boolean).join(' · '),
+          cover,
+          rows: trackRows(item.tracks, { head: true }),
+          emptyIcon: 'archive',
+          emptyTitle: 'No playable files',
+          emptyText: 'This recording has no MP3 files to stream.',
+          actions: `<button class="btn ghost" data-view="search">${icon('chevron-left')}Back</button><a class="btn ghost" href="https://archive.org/details/${encodeURIComponent(id)}" target="_blank" rel="noopener">${icon('external')}archive.org</a>`,
+        });
       } catch {
         if (stale()) return;
-        main.innerHTML = '<h1>Internet Archive</h1><div class="empty">Couldn\'t load this recording. Check your connection.</div>';
+        main.innerHTML = viewTitle('Internet Archive') + emptyState('archive', "Couldn't load this recording", 'Check your connection and try again.');
       }
       return;
     }
@@ -489,12 +610,12 @@
     if (v === 'search') {
       const q = state.lastQuery || '';
       main.innerHTML = `
-        <h1>Search</h1>
-        <input id="search-input" class="search-box" type="search" placeholder="What do you want to listen to?" value="${esc(q)}" autocomplete="off">
+        ${viewTitle('Search')}
+        ${searchField('search-input', 'What do you want to listen to?', q)}
         <div class="chips">${SEARCH_SOURCES.map(([k, l]) => `<button class="chip${state.searchSource === k ? ' active' : ''}" data-search-source="${k}">${l}</button>`).join('')}</div>
         <div id="search-results"></div>`;
       const input = $('#search-input');
-      input.focus();
+      if (!isPhone()) input.focus();
       input.setSelectionRange(q.length, q.length);
       runSearch(q);
       return;
@@ -502,59 +623,69 @@
 
     if (v === 'library') {
       main.innerHTML = `
-        <h1>Your Library</h1>
+        ${viewTitle('Your Library', `<button class="btn" data-action="new-playlist">${icon('plus')}New playlist</button>`)}
         <div class="grid">
-          <div class="card" data-open="liked" role="button" tabindex="0"><div class="ph" style="background:linear-gradient(135deg,#450af5,#8e8ee5);color:#fff">♥</div>
-            <div class="card-title">Liked Songs</div><div class="card-sub">${state.liked.length} songs</div></div>
-          <div class="card" data-open="local" role="button" tabindex="0"><div class="ph">📁</div>
-            <div class="card-title">Local Files</div><div class="card-sub">${state.localTracks.length} songs</div></div>
-          ${state.playlists.map((p) => `
-            <div class="card" data-open="playlist:${esc(p.id)}" role="button" tabindex="0">
-              ${p.tracks[0]?.art ? `<img src="${esc(p.tracks[0].art)}" alt="">` : '<div class="ph">♫</div>'}
-              <div class="card-title">${esc(p.name)}</div><div class="card-sub">${p.tracks.length} songs</div>
-            </div>`).join('')}
+          ${openCard('data-open="liked"', tile(LIKED_BG, 'heart-fill'), 'Liked Songs', `Playlist · ${plural(state.liked.length, 'song')}`)}
+          ${openCard('data-open="local"', tile('linear-gradient(135deg,#2a8fbd,#174a66)', 'folder'), 'Local Files', plural(state.localTracks.length, 'song'))}
+          ${state.playlists.map((p) => openCard(`data-open="playlist:${esc(p.id)}"`, playlistArt(p), p.name, `Playlist · ${plural(p.tracks.length, 'song')}`)).join('')}
         </div>`;
       state.visibleTracks = [];
       return;
     }
 
     if (v === 'liked') {
-      main.innerHTML = listPage('Liked Songs', `${state.liked.length} songs`, trackRows(state.liked), 'Songs you like will appear here. Tap ♡ on any song.');
+      const total = fmtTotal(state.liked);
+      main.innerHTML = listPage({
+        eyebrow: 'Playlist',
+        title: 'Liked Songs',
+        meta: [plural(state.liked.length, 'song'), total].filter(Boolean).join(' · '),
+        cover: tile(LIKED_BG, 'heart-fill'),
+        rows: trackRows(state.liked, { head: true }),
+        emptyIcon: 'heart',
+        emptyTitle: 'Songs you like will appear here',
+        emptyText: 'Save songs by tapping the heart.',
+      });
       return;
     }
 
     if (v === 'local') {
-      main.innerHTML = listPage('Local Files', 'Play music stored on this device', trackRows(state.localTracks),
-        'No files yet. Add MP3s or other audio files from your device.', '<button class="btn" data-action="add-files">Add files</button>');
+      main.innerHTML = listPage({
+        eyebrow: 'On this device',
+        title: 'Local Files',
+        meta: plural(state.localTracks.length, 'song'),
+        cover: tile('linear-gradient(135deg,#2a8fbd,#174a66)', 'folder'),
+        rows: trackRows(state.localTracks, { head: true }),
+        emptyIcon: 'folder',
+        emptyTitle: 'Play music from your device',
+        emptyText: 'Add MP3, M4A, WAV, FLAC or OGG files.',
+        actions: `<button class="btn" data-action="add-files">${icon('plus')}Add files</button>`,
+      });
       return;
     }
 
     if (v.startsWith('playlist:')) {
       const p = state.playlists.find((x) => 'playlist:' + x.id === v);
       if (!p) return setView('library');
-      main.innerHTML = listPage(p.name, `Playlist · ${p.tracks.length} songs`, trackRows(p.tracks, { removable: true }),
-        'This playlist is empty. Use ＋ on any song to add it here.',
-        '<button class="btn" data-action="rename-playlist">Rename</button><button class="btn" data-action="delete-playlist">Delete</button>');
+      main.innerHTML = listPage({
+        eyebrow: 'Playlist',
+        title: p.name,
+        meta: [plural(p.tracks.length, 'song'), fmtTotal(p.tracks)].filter(Boolean).join(' · '),
+        cover: playlistArt(p),
+        rows: trackRows(p.tracks, { removable: true, head: true }),
+        emptyIcon: 'note',
+        emptyTitle: 'Let’s find something for your playlist',
+        emptyText: 'Tap ＋ next to any song to add it here.',
+        actions: `<button class="icon-btn ghost-round" data-action="rename-playlist" title="Rename">${icon('edit')}</button><button class="icon-btn ghost-round" data-action="delete-playlist" title="Delete">${icon('trash')}</button>`,
+      });
     }
-  }
-
-  function listPage(title, sub, rows, emptyMsg, extraButtons = '') {
-    return `
-      <h1>${esc(title)}</h1>
-      <div class="header-row">
-        ${rows ? '<button class="big-play" data-action="play-all" title="Play">▶</button>' : ''}
-        <span class="card-sub">${esc(sub)}</span>
-        ${extraButtons}
-      </div>
-      ${rows || `<div class="empty">${esc(emptyMsg)}</div>`}`;
   }
 
   function youTubeSetup(message = '') {
     return `
-      <div class="setup" style="margin-top:20px">
-        <h2>Turn on YouTube search (free, one time)</h2>
+      <div class="setup">
+        <h2>Turn on YouTube search</h2>
         ${message ? `<p class="notice">${esc(message)}</p>` : ''}
-        <p class="muted">Links work without this. To search, YouTube needs a free API key from your Google account (no payment needed):</p>
+        <p class="muted">Links work without this. To search, YouTube needs a free API key from your Google account. No payment needed, one time only.</p>
         <ol class="steps">
           <li>Open <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener">console.cloud.google.com</a> and create a project (any name).</li>
           <li>Open <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noopener">YouTube Data API v3</a> and tap <b>Enable</b>.</li>
@@ -562,7 +693,7 @@
           <li>Copy the key and paste it here:</li>
         </ol>
         <div class="input-row">
-          <input id="yt-key" class="search-box" placeholder="YouTube API key (starts with AIza…)" value="${esc(YouTube.apiKey())}" autocomplete="off" spellcheck="false">
+          <input id="yt-key" class="search-box plain" placeholder="YouTube API key (starts with AIza…)" value="${esc(YouTube.apiKey())}" autocomplete="off" spellcheck="false">
           <button class="btn primary" data-action="yt-key-save">Save</button>
         </div>
       </div>`;
@@ -602,28 +733,28 @@
     if (!q.trim()) return;
     state.ytQuery = q;
     const box = $('#yt-results');
-    if (box) box.innerHTML = '<div class="status">Searching…</div>';
+    if (box) box.innerHTML = skRows(8);
     try {
       showYouTubeResults(`Results for “${q.trim()}”`, await YouTube.search(q.trim()));
     } catch (err) {
-      if (err.code === 'BAD_KEY') { main.querySelector('.input-row + .input-row')?.insertAdjacentHTML('afterend', youTubeSetup(err.message)); }
-      if (box) box.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
+      if (err.code === 'BAD_KEY' && !$('#yt-key')) $('.hint')?.insertAdjacentHTML('afterend', youTubeSetup(err.message));
+      if (box) box.innerHTML = emptyState('youtube', 'Search didn’t work', esc(err.message));
     }
   }
 
   function jamendoSetup(message = '') {
     return `
       <div class="setup">
-        <h2>Connect Jamendo (free, one time)</h2>
+        <h2>Connect Jamendo</h2>
         ${message ? `<p class="notice">${esc(message)}</p>` : ''}
-        <p class="muted">Jamendo has 600,000+ full-length songs from independent artists, free and legal to stream. It needs a free Client ID; no payment or Premium.</p>
+        <p class="muted">Jamendo has 600,000+ full-length songs from independent artists, free and legal to stream. It needs a free Client ID, one time only. No payment or Premium.</p>
         <ol class="steps">
           <li>Open <a href="https://devportal.jamendo.com/" target="_blank" rel="noopener">devportal.jamendo.com</a> and sign up (free).</li>
           <li>Create a new app with any name (website can be <code>https://github.com</code>).</li>
           <li>Copy its <b>Client ID</b> and paste it here:</li>
         </ol>
         <div class="input-row">
-          <input id="jamendo-id" class="search-box" placeholder="Jamendo Client ID" value="${esc(Sources.jamendoClientId())}" autocomplete="off" spellcheck="false">
+          <input id="jamendo-id" class="search-box plain" placeholder="Jamendo Client ID" value="${esc(Sources.jamendoClientId())}" autocomplete="off" spellcheck="false">
           <button class="btn primary" data-action="jamendo-save">Save</button>
         </div>
       </div>`;
@@ -640,29 +771,26 @@
     state.visibleTracks = [];
     if (source === 'jamendo' && !Sources.jamendoClientId()) { box.innerHTML = jamendoSetup(); return; }
     const query = q.trim();
-    const hint = { audius: 'Search for songs or artists.', jamendo: 'Popular on Jamendo this week', archive: 'Most-played recordings on the Internet Archive' }[source];
-    if (!query && source === 'audius') { box.innerHTML = `<div class="empty">${hint}</div>`; return; }
-    box.innerHTML = '<div class="status">Searching…</div>';
+    const hint = { audius: 'Search for songs or artists', jamendo: 'Popular on Jamendo this week', archive: 'Most-played recordings on the Internet Archive' }[source];
+    if (!query && source === 'audius') { box.innerHTML = emptyState('search', 'Find your next favourite song', 'Search Audius for songs and artists, or switch source above.'); return; }
+    box.innerHTML = source === 'archive' ? skCards(6) : skRows(8);
     try {
       let html;
       if (source === 'archive') {
         const items = await Sources.archiveSearch(query, query ? {} : { collection: 'etree' });
         if (token !== searchToken) return;
-        html = items.length ? `<h2>${query ? 'Recordings' : hint}</h2><div class="grid">${items.map((it) => `
-          <div class="card" data-open="archive:${esc(it.id)}" data-title="${esc(it.title)}" role="button" tabindex="0">
-            <img src="${esc(it.art)}" alt="" loading="lazy">
-            <div class="card-title">${esc(it.title)}</div><div class="card-sub">${esc(it.creator || 'Internet Archive')}</div>
-          </div>`).join('')}</div>` : '';
+        html = items.length ? `<div class="section-head"><h2>${query ? 'Recordings' : hint}</h2></div><div class="grid">${items.map((it) =>
+          openCard(`data-open="archive:${esc(it.id)}" data-title="${esc(it.title)}"`, `<img src="${esc(it.art)}" alt="" loading="lazy">`, it.title, it.creator || 'Internet Archive')).join('')}</div>` : '';
       } else {
         const results = source === 'jamendo' ? await (query ? Sources.jamendoSearch(query) : Sources.jamendoPopular()) : await searchTracks(query);
         if (token !== searchToken) return;
-        html = results.length ? `<h2>${query ? 'Songs' : hint}</h2>${trackRows(results)}` : '';
+        html = results.length ? `<div class="section-head"><h2>${query ? 'Songs' : hint}</h2></div>${trackRows(results)}` : '';
       }
       if (state.view !== 'search') return;
-      box.innerHTML = html || `<div class="empty">No results for “${esc(query)}”.</div>`;
+      box.innerHTML = html || emptyState('search', `No results for “${query}”`, 'Check the spelling or try another source.');
     } catch (err) {
       if (token !== searchToken) return;
-      box.innerHTML = err.code === 'JAMENDO_KEY' ? jamendoSetup(err.message) : `<div class="empty">Couldn't reach ${esc(SEARCH_SOURCES.find(([k]) => k === source)[1])}. Check your connection.</div>`;
+      box.innerHTML = err.code === 'JAMENDO_KEY' ? jamendoSetup(err.message) : emptyState('search', `Couldn't reach ${SEARCH_SOURCES.find(([k]) => k === source)[1]}`, 'Check your connection and try again.');
     }
   }
 
@@ -670,12 +798,16 @@
     const panel = $('#queue-panel');
     if (panel.classList.contains('hidden')) return;
     const list = $('#queue-list');
-    if (!state.queue.length) { list.innerHTML = '<div class="empty">Queue is empty.</div>'; return; }
-    list.innerHTML = state.queue.map((t, i) => `
+    if (!state.queue.length) { list.innerHTML = emptyState('queue', 'Your queue is empty', 'Play something to see what’s next.'); return; }
+    const item = (t, i) => `
       <button class="queue-item${i === state.index ? ' current' : ''}" data-qi="${i}">
-        ${t.art ? `<img src="${esc(t.art)}" alt="">` : '<img alt="">'}
+        ${artThumb(t, 'q-thumb')}
         <div class="t-text"><div class="t-title">${esc(t.title)}</div><div class="t-artist">${esc(t.artist)}</div></div>
-      </button>`).join('');
+      </button>`;
+    const upcoming = state.queue.map((t, i) => [t, i]).slice(state.index + 1);
+    list.innerHTML = `
+      <div class="q-label">Now playing</div>${current() ? item(current(), state.index) : ''}
+      ${upcoming.length ? `<div class="q-label">Next up</div>${upcoming.map(([t, i]) => item(t, i)).join('')}` : ''}`;
   }
 
   // ---------- playlists ----------
@@ -691,8 +823,12 @@
   }
 
   function renderPlaylistLinks() {
-    $('#playlist-list').innerHTML = state.playlists.map((p) =>
-      `<button class="playlist-link${state.view === 'playlist:' + p.id ? ' active' : ''}" data-view="playlist:${esc(p.id)}">♫ ${esc(p.name)}</button>`).join('');
+    $('#playlist-list').innerHTML = state.playlists.map((p) => `
+      <button class="playlist-link${state.view === 'playlist:' + p.id ? ' active' : ''}" data-view="playlist:${esc(p.id)}">
+        <span class="mini-art">${playlistArt(p)}</span>
+        <span class="pl-text"><span class="pl-name">${esc(p.name)}</span><span class="pl-sub">Playlist · ${plural(p.tracks.length, 'song')}</span></span>
+      </button>`).join('');
+    $('#liked-count').textContent = `Playlist · ${plural(state.liked.length, 'song')}`;
   }
 
   function showAddMenu(track, anchor) {
@@ -700,12 +836,12 @@
     if (track.source === 'local') { toast("Local files can't be added to playlists"); return; }
     const menu = document.createElement('div');
     menu.id = 'add-menu';
-    menu.style.cssText = 'position:fixed;z-index:20;background:#282828;border-radius:6px;padding:4px;min-width:200px;box-shadow:0 12px 24px rgba(0,0,0,.5)';
-    menu.innerHTML = `<button class="queue-item" data-pl="__new">＋ New playlist</button>` +
-      state.playlists.map((p) => `<button class="queue-item" data-pl="${esc(p.id)}">${esc(p.name)}</button>`).join('');
+    menu.className = 'menu';
+    menu.innerHTML = `<div class="menu-label">Add to playlist</div><button class="menu-item" data-pl="__new">${icon('plus')}New playlist</button>` +
+      state.playlists.map((p) => `<button class="menu-item" data-pl="${esc(p.id)}">${icon('note')}${esc(p.name)}</button>`).join('');
     document.body.appendChild(menu);
     const r = anchor.getBoundingClientRect();
-    menu.style.top = Math.min(r.bottom, window.innerHeight - menu.offsetHeight - 8) + 'px';
+    menu.style.top = Math.max(8, Math.min(r.bottom + 4, window.innerHeight - menu.offsetHeight - 8)) + 'px';
     menu.style.left = Math.max(8, r.right - menu.offsetWidth) + 'px';
     menu.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-pl]');
@@ -716,6 +852,7 @@
       if (p.tracks.some((x) => x.id === track.id)) { toast(`Already in ${p.name}`); return; }
       p.tracks.push(track);
       save();
+      renderPlaylistLinks();
       toast(`Added to ${p.name}`);
     });
   }
@@ -740,13 +877,53 @@
       return track;
     }).filter((t) => !state.localTracks.some((x) => x.id === t.id));
     state.localTracks.push(...added);
-    toast(`Added ${added.length} file${added.length === 1 ? '' : 's'}`);
+    toast(`Added ${plural(added.length, 'file')}`);
     setView('local');
   }
+
+  // ---------- full-screen player (phones) ----------
+  const fullplayer = $('#fullplayer');
+  function openFull() {
+    if (!isPhone() || !current()) return;
+    body.classList.add('np-open');
+    fullplayer.setAttribute('aria-hidden', 'false');
+    placeYouTube();
+  }
+  function closeFull() {
+    body.classList.remove('np-open');
+    fullplayer.setAttribute('aria-hidden', 'true');
+    fullplayer.style.transform = '';
+    placeYouTube();
+  }
+  $('.player').addEventListener('click', (e) => {
+    if (isPhone() && !e.target.closest('button, input')) openFull();
+  });
+  $('#fp-close').addEventListener('click', closeFull);
+  // Swipe the full player down to close it.
+  let dragY = null;
+  fullplayer.addEventListener('touchstart', (e) => { if (!e.target.closest('input, .fp-controls')) dragY = e.touches[0].clientY; }, { passive: true });
+  fullplayer.addEventListener('touchmove', (e) => {
+    if (dragY == null) return;
+    const dy = Math.max(0, e.touches[0].clientY - dragY);
+    fullplayer.style.transition = 'none';
+    fullplayer.style.transform = `translateY(${dy}px)`;
+  }, { passive: true });
+  fullplayer.addEventListener('touchend', (e) => {
+    if (dragY == null) return;
+    const dy = e.changedTouches[0].clientY - dragY;
+    dragY = null;
+    fullplayer.style.transition = '';
+    if (dy > 120) closeFull(); else fullplayer.style.transform = '';
+  });
+  window.addEventListener('resize', () => { if (!isPhone()) closeFull(); else placeYouTube(); });
 
   // ---------- events ----------
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#add-menu') && !e.target.closest('[data-action="add"]')) closeMenu();
+
+    // Buttons in the full-screen player press the matching main-player button.
+    const proxy = e.target.closest('[data-proxy]');
+    if (proxy) { $('#' + proxy.dataset.proxy).click(); return; }
 
     const nav = e.target.closest('[data-view]');
     if (nav) { setView(nav.dataset.view); renderPlaylistLinks(); return; }
@@ -754,7 +931,11 @@
     const open = e.target.closest('[data-open]');
     if (open) {
       if (open.dataset.title) state.archiveTitle = open.dataset.title;
-      if (open.dataset.source) { state.searchSource = open.dataset.source; store.set('searchSource', state.searchSource); } setView(open.dataset.open); renderPlaylistLinks(); return; }
+      if (open.dataset.source) { state.searchSource = open.dataset.source; store.set('searchSource', state.searchSource); }
+      setView(open.dataset.open);
+      renderPlaylistLinks();
+      return;
+    }
 
     const link = e.target.closest('a[target=_blank]');
     if (link && window.Capacitor?.isNativePlatform?.()) { e.preventDefault(); location.href = link.href; return; }
@@ -766,7 +947,7 @@
     if (searchSource) {
       state.searchSource = searchSource.dataset.searchSource;
       store.set('searchSource', state.searchSource);
-      document.querySelectorAll('[data-search-source]').forEach((b) => b.classList.toggle('active', b === searchSource));
+      $$('[data-search-source]').forEach((b) => b.classList.toggle('active', b === searchSource));
       runSearch($('#search-input')?.value || '');
       return;
     }
@@ -787,11 +968,12 @@
       if (a === 'add') return showAddMenu(track, action);
       if (a === 'play-all') return playList(state.visibleTracks, 0);
       if (a === 'add-files') return $('#file-input').click();
+      if (a === 'new-playlist') return $('#new-playlist').click();
       if (a === 'yt-open') { e.preventDefault(); return openYouTubeLink($('#yt-link').value); }
       if (a === 'yt-search') return runYouTubeSearch($('#yt-search').value);
       if (a === 'yt-key-edit') {
         e.preventDefault();
-        if (!$('#yt-key')) main.querySelector('.muted').insertAdjacentHTML('afterend', youTubeSetup());
+        if (!$('#yt-key')) $('.hint').insertAdjacentHTML('afterend', youTubeSetup());
         return;
       }
       if (a === 'yt-key-save') {
@@ -862,7 +1044,7 @@
 
   $('#new-playlist').addEventListener('click', () => {
     const p = createPlaylist();
-    if (p) setView('playlist:' + p.id), renderPlaylistLinks();
+    if (p) { setView('playlist:' + p.id); renderPlaylistLinks(); }
   });
   $('#file-input').addEventListener('change', (e) => { addLocalFiles(e.target.files); e.target.value = ''; });
 
@@ -886,9 +1068,11 @@
     toast({ off: 'Repeat off', all: 'Repeat all', one: 'Repeat one' }[state.repeat]);
   });
   function syncModeButtons() {
-    $('#shuffle').classList.toggle('on', state.shuffle);
-    $('#repeat').classList.toggle('on', state.repeat !== 'off');
-    $('#repeat').textContent = state.repeat === 'one' ? '↻¹' : '↻';
+    $$('.js-shuffle').forEach((b) => b.classList.toggle('on', state.shuffle));
+    $$('.js-repeat').forEach((b) => {
+      b.classList.toggle('on', state.repeat !== 'off');
+      setIcon(b, state.repeat === 'one' ? 'repeat-one' : 'repeat');
+    });
   }
 
   $('#queue-btn').addEventListener('click', () => {
@@ -902,26 +1086,30 @@
   });
 
   // seek & volume
-  const seek = $('#seek');
   let seeking = false;
   const curDuration = () => (yt.active ? YouTube.player?.getDuration?.() || 0 : audio.duration || 0);
-  seek.addEventListener('input', () => {
-    seeking = true;
-    $('#cur-time').textContent = fmt((seek.value / 1000) * curDuration());
-  });
-  seek.addEventListener('change', () => {
-    const d = curDuration();
-    if (yt.active) YouTube.player?.seekTo((seek.value / 1000) * d, true);
-    else if (isFinite(d)) audio.currentTime = (seek.value / 1000) * d;
-    seeking = false;
+  $$('.js-seek').forEach((seek) => {
+    seek.addEventListener('input', () => {
+      seeking = true;
+      paint(seek);
+      $$('.js-cur').forEach((el) => { el.textContent = fmt((seek.value / 1000) * curDuration()); });
+    });
+    seek.addEventListener('change', () => {
+      const d = curDuration();
+      if (yt.active) YouTube.player?.seekTo((seek.value / 1000) * d, true);
+      else if (isFinite(d)) audio.currentTime = (seek.value / 1000) * d;
+      seeking = false;
+    });
   });
 
   const volume = $('#volume');
   audio.volume = store.get('volume', 0.8);
   volume.value = audio.volume * 100;
+  paint(volume);
   volume.addEventListener('input', () => {
     audio.volume = volume.value / 100;
     audio.muted = false;
+    paint(volume);
     store.set('volume', audio.volume);
     YouTube.player?.setVolume?.(Number(volume.value));
     YouTube.player?.unMute?.();
@@ -931,16 +1119,13 @@
     if (audio.muted) YouTube.player?.mute?.(); else YouTube.player?.unMute?.();
   });
   audio.addEventListener('volumechange', () => {
-    $('#mute').textContent = audio.muted || audio.volume === 0 ? '🔇' : '🔊';
+    const off = audio.muted || audio.volume === 0;
+    setIcon($('#mute'), off ? 'volume-mute' : 'volume');
+    $('#mute').title = off ? 'Unmute' : 'Mute';
   });
 
-  audio.addEventListener('timeupdate', () => {
-    if (seeking || current()?.live || yt.active) return;
-    const d = audio.duration;
-    seek.value = isFinite(d) && d > 0 ? (audio.currentTime / d) * 1000 : 0;
-    $('#cur-time').textContent = fmt(audio.currentTime);
-  });
-  audio.addEventListener('loadedmetadata', () => { if (!current()?.live) $('#dur-time').textContent = fmt(audio.duration); });
+  audio.addEventListener('timeupdate', () => { if (!yt.active) showProgress(audio.currentTime, audio.duration); });
+  audio.addEventListener('loadedmetadata', () => { if (!yt.active) showProgress(audio.currentTime, audio.duration); });
   audio.addEventListener('play', () => setPlayButton(true));
   audio.addEventListener('pause', () => { if (!yt.active) setPlayButton(false); });
   audio.addEventListener('ended', () => next(true));
@@ -953,15 +1138,24 @@
     setTimeout(() => next(true), 800);
   });
 
-  // Station logos and cover art are often missing; hide broken images instead of showing an icon.
+  // Cover art and station logos are often missing: fall back to the placeholder instead of a broken image.
   document.addEventListener('error', (e) => {
-    if (e.target.id === 'np-art') e.target.removeAttribute('src');
-    else if (e.target.tagName === 'IMG' && e.target.closest('#main, #queue-list')) e.target.style.visibility = 'hidden';
+    const img = e.target;
+    if (img.tagName !== 'IMG') return;
+    if (img.id === 'np-art' || img.id === 'fp-art') img.removeAttribute('src');
+    else if (img.closest('.t-art, .q-thumb')) img.replaceWith(document.createRange().createContextualFragment(icon('note')));
+    else if (img.closest('.mosaic')) img.style.visibility = 'hidden';
+    else if (img.closest('.card-art, .cover, .mini-art, .q-art')) {
+      const live = img.closest('.card-art')?.classList.contains('contain');
+      const label = img.closest('.card')?.querySelector('.card-title')?.textContent || '';
+      img.replaceWith(document.createRange().createContextualFragment(`<div class="ph" style="background:${tint(label, 26)}">${icon(live ? 'radio' : 'note')}</div>`));
+    }
   }, true);
 
   // keyboard shortcuts (ignored while typing)
   document.addEventListener('keydown', (e) => {
-    if (e.target.matches('input[type=search], input[type=text], textarea')) return;
+    if (e.key === 'Escape') { closeMenu(); closeFull(); return; }
+    if (e.target.matches('input[type=search], input[type=text], input[type=url], textarea')) return;
     if (e.code === 'Space' && !e.target.matches('button, .card')) { e.preventDefault(); togglePlay(); }
     else if (e.key === 'ArrowRight' && e.shiftKey) next();
     else if (e.key === 'ArrowLeft' && e.shiftKey) prev();
@@ -975,13 +1169,14 @@
     navigator.mediaSession.setActionHandler('previoustrack', prev);
   }
 
-  // Android back button (only inside the app): go back to Home, then send the app
+  // Android back button (only inside the app): close overlays, go back to Home, then send the app
   // to the background instead of closing it so the music keeps playing.
   const nativeApp = window.Capacitor?.Plugins?.App;
   if (nativeApp) {
     nativeApp.addListener('backButton', () => {
       if ($('#add-menu')) closeMenu();
       else if (!$('#queue-panel').classList.contains('hidden')) $('#close-queue').click();
+      else if (body.classList.contains('np-open')) closeFull();
       else if (state.view.startsWith('archive:')) setView('search');
       else if (yt.active && state.view === 'home') stopYouTube(); // YouTube can't keep playing hidden
       else if (state.view !== 'home') { setView('home'); renderPlaylistLinks(); }
@@ -992,5 +1187,6 @@
   // ---------- start ----------
   syncModeButtons();
   renderPlaylistLinks();
-  render();
+  $$('.js-seek').forEach(paint);
+  setView('home');
 })();
