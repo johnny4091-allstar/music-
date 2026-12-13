@@ -10,6 +10,7 @@
   const GENRES = ['All', 'Electronic', 'Hip-Hop/Rap', 'Pop', 'R&B/Soul', 'Rock', 'Alternative', 'Lo-Fi', 'House', 'Ambient', 'Jazz'];
 
   const Sources = window.TunelySources;
+  const YouTube = window.TunelyYouTube;
   const RADIO_TAGS = [['', 'Top stations'], ['top 40', 'Top 40'], ['pop', 'Pop'], ['hiphop', 'Hip-Hop'], ['rnb', 'R&B'], ['rock', 'Rock'],
     ['country', 'Country'], ['dance', 'Dance'], ['latin', 'Latin'], ['jazz', 'Jazz'], ['classical', 'Classical'], ['lofi', 'Lo-Fi'], ['news', 'News']];
   const SEARCH_SOURCES = [['audius', 'Audius'], ['jamendo', 'Jamendo'], ['archive', 'Internet Archive']];
@@ -136,6 +137,8 @@
   async function loadAndPlay() {
     const t = current();
     if (!t) return;
+    if (t.source === 'youtube') return playOnYouTube(t);
+    if (yt.active) stopYouTube();
     audio.src = await srcFor(t);
     updateNowPlaying();
     showLive(!!t.live);
@@ -162,22 +165,128 @@
       if (state.visibleTracks.length) playList(state.visibleTracks, 0);
       return;
     }
+    if (yt.active) return yt.playing ? YouTube.player?.pauseVideo() : YouTube.player?.playVideo();
     audio.paused ? audio.play() : audio.pause();
+  }
+
+  const setPlayButton = (playing) => {
+    $('#play').textContent = playing ? '⏸' : '▶';
+    $('#play').title = playing ? 'Pause' : 'Play';
+  };
+
+  // ---------- YouTube (official embedded player; it must stay visible while playing) ----------
+  const yt = { active: false, playing: false, timer: null, listMode: false, errors: 0 };
+  const ytPanel = $('#yt-panel');
+
+  async function playOnYouTube(t) {
+    audio.pause();
+    yt.active = true;
+    yt.listMode = !t.videoId && !!t.playlistId;
+    ytPanel.classList.remove('hidden');
+    document.body.classList.add('yt-on');
+    showLive(false);
+    updateNowPlaying();
+    let player;
+    try {
+      player = await YouTube.ensurePlayer('yt-player');
+    } catch (err) {
+      toast(err.message);
+      return stopYouTube();
+    }
+    if (current() !== t) return;
+    player.setVolume(Math.round(audio.volume * 100));
+    audio.muted ? player.mute() : player.unMute();
+    if (yt.listMode) player.loadPlaylist({ list: t.playlistId, listType: 'playlist' });
+    else player.loadVideoById(t.videoId);
+    clearInterval(yt.timer);
+    yt.timer = setInterval(() => {
+      const p = YouTube.player;
+      if (yt.active && p?.getCurrentTime) showProgress(p.getCurrentTime(), p.getDuration());
+    }, 500);
+  }
+
+  function stopYouTube() {
+    yt.active = false;
+    yt.playing = false;
+    clearInterval(yt.timer);
+    YouTube.player?.stopVideo?.();
+    ytPanel.classList.add('hidden');
+    document.body.classList.remove('yt-on');
+  }
+
+  YouTube.onState((s) => {
+    if (!yt.active) return;
+    const p = YouTube.player;
+    if (s === 1) { // playing
+      yt.playing = true;
+      yt.errors = 0;
+      setPlayButton(true);
+      const t = current();
+      if (!yt.listMode && t?.title === 'YouTube video') {
+        // Link opened without an API key: take the real title from the player.
+        const d = p.getVideoData?.() || {};
+        if (d.title) {
+          t.title = d.title;
+          t.artist = (d.author || 'YouTube').replace(/\s*-\s*Topic$/i, '');
+          t.duration = p.getDuration?.() || 0;
+          updateNowPlaying();
+          if (state.view === 'youtube') render();
+        }
+      }
+      if (yt.listMode) {
+        // Playlist opened without an API key: show whatever song the player is on.
+        const d = p.getVideoData?.() || {};
+        if (d.title) {
+          $('#np-title').textContent = d.title;
+          $('#np-artist').textContent = (d.author || 'YouTube').replace(/\s*-\s*Topic$/i, '') + ' · YouTube playlist';
+          $('#np-art').src = `https://i.ytimg.com/vi/${d.video_id}/hqdefault.jpg`;
+        }
+      }
+    } else if (s === 2) { // paused
+      yt.playing = false;
+      setPlayButton(false);
+    } else if (s === 0) { // ended
+      yt.playing = false;
+      setPlayButton(false);
+      const list = yt.listMode ? p.getPlaylist?.() || [] : [];
+      if (!yt.listMode || p.getPlaylistIndex() >= list.length - 1) next(true);
+    }
+  });
+
+  YouTube.onError((code) => {
+    if (!yt.active) return;
+    toast(YouTube.errorText(code) + (state.queue.length > 1 ? ', skipping…' : ''));
+    if (++yt.errors >= Math.min(5, state.queue.length)) return;
+    if (yt.listMode) YouTube.player?.nextVideo();
+    else if (state.queue.length > 1) setTimeout(() => next(true), 1200);
+  });
+
+  function showProgress(cur, dur) {
+    if (seeking) return;
+    seek.value = isFinite(dur) && dur > 0 ? Math.min(1000, (cur / dur) * 1000) : 0;
+    $('#cur-time').textContent = fmt(cur);
+    $('#dur-time').textContent = fmt(dur);
   }
 
   function next(auto = false) {
     if (!state.queue.length) return;
     if (auto && state.repeat === 'one') {
+      if (yt.active) { YouTube.player?.seekTo(0, true); YouTube.player?.playVideo(); return; }
       audio.currentTime = 0;
       audio.play();
       return;
+    }
+    if (!auto && yt.listMode) {
+      const p = YouTube.player;
+      if (p && p.getPlaylistIndex() < (p.getPlaylist() || []).length - 1) { p.nextVideo(); return; }
     }
     if (state.index < state.queue.length - 1) {
       state.index++;
     } else if (state.repeat === 'all' || !auto) {
       state.index = 0;
     } else {
-      audio.pause();
+      if (yt.active) YouTube.player?.pauseVideo();
+      else audio.pause();
       return;
     }
     loadAndPlay();
@@ -185,7 +294,11 @@
 
   function prev() {
     if (!state.queue.length) return;
-    if (audio.currentTime > 3 && !current()?.live) {
+    if (yt.active) {
+      const p = YouTube.player;
+      if (p?.getCurrentTime && p.getCurrentTime() > 3) { p.seekTo(0, true); return; }
+      if (yt.listMode && p?.getPlaylistIndex() > 0) { p.previousVideo(); return; }
+    } else if (audio.currentTime > 3 && !current()?.live) {
       audio.currentTime = 0;
       return;
     }
@@ -315,6 +428,27 @@
       return;
     }
 
+    if (v === 'youtube') {
+      const hasKey = !!YouTube.apiKey();
+      main.innerHTML = `
+        <h1><span class="yt-logo">▶</span> YouTube Music</h1>
+        <div class="input-row">
+          <input id="yt-link" class="search-box" placeholder="Paste a YouTube or YouTube Music link (song, playlist or album)" autocomplete="off">
+          <button class="btn primary" data-action="yt-open">Play</button>
+        </div>
+        ${hasKey ? `
+          <div class="input-row" style="margin-top:12px">
+            <input id="yt-search" class="search-box" type="search" placeholder="Search YouTube Music" value="${esc(state.ytQuery || '')}" autocomplete="off">
+            <button class="btn" data-action="yt-search">Search</button>
+          </div>
+          <p class="muted">Search runs when you press Enter (the free key allows about 100 searches a day). <a href="#" data-action="yt-key-edit">Change API key</a></p>`
+        : youTubeSetup()}
+        <div id="yt-results">${state.yt ? `<h2>${esc(state.yt.title)}</h2>${trackRows(state.yt.tracks) || '<div class="empty">Nothing found.</div>'}` : ''}</div>`;
+      if (!state.yt) state.visibleTracks = [];
+      if (state.yt?.tracks.length) $('#yt-results h2').insertAdjacentHTML('afterend', '<div class="header-row"><button class="big-play" data-action="play-all" title="Play all">▶</button></div>');
+      return;
+    }
+
     if (v === 'radio') {
       const label = (RADIO_TAGS.find(([t]) => t === state.radioTag) || [, 'Stations'])[1];
       main.innerHTML = `
@@ -413,6 +547,68 @@
         ${extraButtons}
       </div>
       ${rows || `<div class="empty">${esc(emptyMsg)}</div>`}`;
+  }
+
+  function youTubeSetup(message = '') {
+    return `
+      <div class="setup" style="margin-top:20px">
+        <h2>Turn on YouTube search (free, one time)</h2>
+        ${message ? `<p class="notice">${esc(message)}</p>` : ''}
+        <p class="muted">Links work without this. To search, YouTube needs a free API key from your Google account (no payment needed):</p>
+        <ol class="steps">
+          <li>Open <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener">console.cloud.google.com</a> and create a project (any name).</li>
+          <li>Open <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noopener">YouTube Data API v3</a> and tap <b>Enable</b>.</li>
+          <li>Go to <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener">Credentials</a> → <b>Create credentials</b> → <b>API key</b>. Recommended: edit the key and under <b>API restrictions</b> choose YouTube Data API v3.</li>
+          <li>Copy the key and paste it here:</li>
+        </ol>
+        <div class="input-row">
+          <input id="yt-key" class="search-box" placeholder="YouTube API key (starts with AIza…)" value="${esc(YouTube.apiKey())}" autocomplete="off" spellcheck="false">
+          <button class="btn primary" data-action="yt-key-save">Save</button>
+        </div>
+      </div>`;
+  }
+
+  function showYouTubeResults(title, tracks) {
+    state.yt = { title, tracks };
+    if (state.view === 'youtube') render();
+  }
+
+  async function openYouTubeLink(text) {
+    const link = YouTube.parseLink(text);
+    if (!link) return toast("That doesn't look like a YouTube link");
+    try {
+      if (link.playlistId && !link.videoId) {
+        if (!YouTube.apiKey()) {
+          // Without a key the player itself plays the whole playlist in order.
+          const t = { id: 'youtube-list:' + link.playlistId, playlistId: link.playlistId, title: 'YouTube playlist', artist: 'Plays in order', art: '', duration: 0, source: 'youtube' };
+          showYouTubeResults('From your link', [t]);
+          return playList([t], 0);
+        }
+        toast('Opening playlist…');
+        const { title, tracks } = await YouTube.playlistTracks(link.playlistId);
+        showYouTubeResults(title, tracks);
+        return tracks.length ? playList(tracks, 0) : toast('This playlist has no playable songs');
+      }
+      let t = { id: 'youtube:' + link.videoId, videoId: link.videoId, title: 'YouTube video', artist: 'YouTube', art: `https://i.ytimg.com/vi/${link.videoId}/hqdefault.jpg`, duration: 0, source: 'youtube' };
+      if (YouTube.apiKey()) t = (await YouTube.details([link.videoId]).catch(() => new Map())).get(link.videoId) || t;
+      showYouTubeResults('From your link', [t]);
+      playList([t], 0);
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+
+  async function runYouTubeSearch(q) {
+    if (!q.trim()) return;
+    state.ytQuery = q;
+    const box = $('#yt-results');
+    if (box) box.innerHTML = '<div class="status">Searching…</div>';
+    try {
+      showYouTubeResults(`Results for “${q.trim()}”`, await YouTube.search(q.trim()));
+    } catch (err) {
+      if (err.code === 'BAD_KEY') { main.querySelector('.input-row + .input-row')?.insertAdjacentHTML('afterend', youTubeSetup(err.message)); }
+      if (box) box.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
+    }
   }
 
   function jamendoSetup(message = '') {
@@ -591,6 +787,25 @@
       if (a === 'add') return showAddMenu(track, action);
       if (a === 'play-all') return playList(state.visibleTracks, 0);
       if (a === 'add-files') return $('#file-input').click();
+      if (a === 'yt-open') { e.preventDefault(); return openYouTubeLink($('#yt-link').value); }
+      if (a === 'yt-search') return runYouTubeSearch($('#yt-search').value);
+      if (a === 'yt-key-edit') {
+        e.preventDefault();
+        if (!$('#yt-key')) main.querySelector('.muted').insertAdjacentHTML('afterend', youTubeSetup());
+        return;
+      }
+      if (a === 'yt-key-save') {
+        const key = $('#yt-key').value.trim();
+        if (!key) return toast('Paste your API key first');
+        const old = YouTube.apiKey();
+        YouTube.setApiKey(key);
+        // Check the key with a cheap request (1 unit) before relying on it.
+        return YouTube.details(['dQw4w9WgXcQ']).then(() => { toast('YouTube search is on'); render(); }).catch((err) => {
+          if (err.code !== 'QUOTA' && err.code !== 'NETWORK' && err.code !== 'API') YouTube.setApiKey(old);
+          const setup = $('#yt-key')?.closest('.setup');
+          if (setup) setup.outerHTML = youTubeSetup(err.message);
+        });
+      }
       if (a === 'jamendo-save') {
         const id = $('#jamendo-id').value.trim();
         if (!id) return toast('Paste your Jamendo Client ID first');
@@ -624,6 +839,8 @@
   });
 
   main.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target.id === 'yt-search') return runYouTubeSearch(e.target.value);
+    if (e.key === 'Enter' && e.target.id === 'yt-link') return openYouTubeLink(e.target.value);
     if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.card')) { e.preventDefault(); e.target.click(); }
   });
 
@@ -687,12 +904,15 @@
   // seek & volume
   const seek = $('#seek');
   let seeking = false;
+  const curDuration = () => (yt.active ? YouTube.player?.getDuration?.() || 0 : audio.duration || 0);
   seek.addEventListener('input', () => {
     seeking = true;
-    $('#cur-time').textContent = fmt((seek.value / 1000) * (audio.duration || 0));
+    $('#cur-time').textContent = fmt((seek.value / 1000) * curDuration());
   });
   seek.addEventListener('change', () => {
-    if (isFinite(audio.duration)) audio.currentTime = (seek.value / 1000) * audio.duration;
+    const d = curDuration();
+    if (yt.active) YouTube.player?.seekTo((seek.value / 1000) * d, true);
+    else if (isFinite(d)) audio.currentTime = (seek.value / 1000) * d;
     seeking = false;
   });
 
@@ -703,21 +923,26 @@
     audio.volume = volume.value / 100;
     audio.muted = false;
     store.set('volume', audio.volume);
+    YouTube.player?.setVolume?.(Number(volume.value));
+    YouTube.player?.unMute?.();
   });
-  $('#mute').addEventListener('click', () => { audio.muted = !audio.muted; });
+  $('#mute').addEventListener('click', () => {
+    audio.muted = !audio.muted;
+    if (audio.muted) YouTube.player?.mute?.(); else YouTube.player?.unMute?.();
+  });
   audio.addEventListener('volumechange', () => {
     $('#mute').textContent = audio.muted || audio.volume === 0 ? '🔇' : '🔊';
   });
 
   audio.addEventListener('timeupdate', () => {
-    if (seeking || current()?.live) return;
+    if (seeking || current()?.live || yt.active) return;
     const d = audio.duration;
     seek.value = isFinite(d) && d > 0 ? (audio.currentTime / d) * 1000 : 0;
     $('#cur-time').textContent = fmt(audio.currentTime);
   });
   audio.addEventListener('loadedmetadata', () => { if (!current()?.live) $('#dur-time').textContent = fmt(audio.duration); });
-  audio.addEventListener('play', () => { $('#play').textContent = '⏸'; $('#play').title = 'Pause'; });
-  audio.addEventListener('pause', () => { $('#play').textContent = '▶'; $('#play').title = 'Play'; });
+  audio.addEventListener('play', () => setPlayButton(true));
+  audio.addEventListener('pause', () => { if (!yt.active) setPlayButton(false); });
   audio.addEventListener('ended', () => next(true));
   let errorStreak = 0;
   audio.addEventListener('playing', () => { errorStreak = 0; });
@@ -744,8 +969,8 @@
 
   // lock-screen / headphone controls
   if ('mediaSession' in navigator) {
-    navigator.mediaSession.setActionHandler('play', () => audio.play());
-    navigator.mediaSession.setActionHandler('pause', () => audio.pause());
+    navigator.mediaSession.setActionHandler('play', () => (yt.active ? YouTube.player?.playVideo() : audio.play()));
+    navigator.mediaSession.setActionHandler('pause', () => (yt.active ? YouTube.player?.pauseVideo() : audio.pause()));
     navigator.mediaSession.setActionHandler('nexttrack', () => next());
     navigator.mediaSession.setActionHandler('previoustrack', prev);
   }
@@ -758,6 +983,7 @@
       if ($('#add-menu')) closeMenu();
       else if (!$('#queue-panel').classList.contains('hidden')) $('#close-queue').click();
       else if (state.view.startsWith('archive:')) setView('search');
+      else if (yt.active && state.view === 'home') stopYouTube(); // YouTube can't keep playing hidden
       else if (state.view !== 'home') { setView('home'); renderPlaylistLinks(); }
       else nativeApp.minimizeApp();
     });
