@@ -8,8 +8,11 @@
   const KEY = 'tunely:youtubeApiKey';
   const API = 'https://www.googleapis.com/youtube/v3';
 
-  const apiKey = () => { try { return localStorage.getItem(KEY) || ''; } catch { return ''; } };
-  const setApiKey = (k) => { try { localStorage.setItem(KEY, k.trim()); } catch { /* storage unavailable */ } };
+  // A key the listener saved on this device wins; otherwise use the one built into the app (if any).
+  const builtInKey = String(window.TUNELY_CONFIG?.youtubeApiKey || '').trim();
+  const ownKey = () => { try { return localStorage.getItem(KEY) || ''; } catch { return ''; } };
+  const apiKey = () => ownKey() || builtInKey;
+  const setApiKey = (k) => { try { k.trim() ? localStorage.setItem(KEY, k.trim()) : localStorage.removeItem(KEY); } catch { /* storage unavailable */ } };
 
   class YouTubeError extends Error {
     constructor(code, message) { super(message); this.code = code; }
@@ -137,6 +140,8 @@
   window.TunelyYouTube = {
     YouTubeError,
     apiKey,
+    ownKey,
+    hasBuiltInKey: !!builtInKey,
     setApiKey,
     search,
     details,

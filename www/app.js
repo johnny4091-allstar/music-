@@ -552,7 +552,9 @@
             ${searchField('yt-search', 'Search YouTube Music', state.ytQuery || '')}
             <button class="btn" data-action="yt-search">Search</button>
           </div>
-          <p class="muted hint">Search runs when you press Enter. The free key allows about 100 searches a day. <a href="#" data-action="yt-key-edit">Change API key</a></p>`
+          <p class="muted hint">${YouTube.ownKey() || !YouTube.hasBuiltInKey
+            ? 'Search runs when you press Enter. The free key allows about 100 searches a day. <a href="#" data-action="yt-key-edit">Change API key</a>'
+            : 'Search runs when you press Enter. Using the key built into Tunely (about 100 searches a day, shared). <a href="#" data-action="yt-key-edit">Use my own key</a>'}</p>`
         : youTubeSetup()}
         <div id="yt-results">${state.yt ? `<div class="section-head"><h2>${esc(state.yt.title)}</h2></div>${trackRows(state.yt.tracks) || emptyState('search', 'Nothing found')}` : ''}</div>`;
       if (!state.yt) state.visibleTracks = [];
@@ -683,9 +685,11 @@
   function youTubeSetup(message = '') {
     return `
       <div class="setup">
-        <h2>Turn on YouTube search</h2>
+        <h2>${YouTube.hasBuiltInKey ? 'Use your own YouTube key' : 'Turn on YouTube search'}</h2>
         ${message ? `<p class="notice">${esc(message)}</p>` : ''}
-        <p class="muted">Links work without this. To search, YouTube needs a free API key from your Google account. No payment needed, one time only.</p>
+        <p class="muted">${YouTube.hasBuiltInKey
+          ? 'Tunely has a key built in, shared by everyone who uses this app. If it runs out for the day, add your own free key from your Google account. Clear the box and save to go back to the built-in key.'
+          : 'Links work without this. To search, YouTube needs a free API key from your Google account. No payment needed, one time only.'}</p>
         <ol class="steps">
           <li>Open <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener">console.cloud.google.com</a> and create a project (any name).</li>
           <li>Open <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noopener">YouTube Data API v3</a> and tap <b>Enable</b>.</li>
@@ -693,7 +697,7 @@
           <li>Copy the key and paste it here:</li>
         </ol>
         <div class="input-row">
-          <input id="yt-key" class="search-box plain" placeholder="YouTube API key (starts with AIza…)" value="${esc(YouTube.apiKey())}" autocomplete="off" spellcheck="false">
+          <input id="yt-key" class="search-box plain" placeholder="YouTube API key (starts with AIza…)" value="${esc(YouTube.ownKey())}" autocomplete="off" spellcheck="false">
           <button class="btn primary" data-action="yt-key-save">Save</button>
         </div>
       </div>`;
@@ -737,7 +741,10 @@
     try {
       showYouTubeResults(`Results for “${q.trim()}”`, await YouTube.search(q.trim()));
     } catch (err) {
-      if (err.code === 'BAD_KEY' && !$('#yt-key')) $('.hint')?.insertAdjacentHTML('afterend', youTubeSetup(err.message));
+      const ownMissing = YouTube.hasBuiltInKey && !YouTube.ownKey();
+      if ((err.code === 'BAD_KEY' || (err.code === 'QUOTA' && ownMissing)) && !$('#yt-key')) {
+        $('.hint')?.insertAdjacentHTML('afterend', youTubeSetup(ownMissing ? `The built-in key isn't working right now: ${err.message}` : err.message));
+      }
       if (box) box.innerHTML = emptyState('youtube', 'Search didn’t work', esc(err.message));
     }
   }
@@ -978,8 +985,9 @@
       }
       if (a === 'yt-key-save') {
         const key = $('#yt-key').value.trim();
+        if (!key && YouTube.hasBuiltInKey) { YouTube.setApiKey(''); toast('Using the built-in key'); return render(); }
         if (!key) return toast('Paste your API key first');
-        const old = YouTube.apiKey();
+        const old = YouTube.ownKey();
         YouTube.setApiKey(key);
         // Check the key with a cheap request (1 unit) before relying on it.
         return YouTube.details(['dQw4w9WgXcQ']).then(() => { toast('YouTube search is on'); render(); }).catch((err) => {

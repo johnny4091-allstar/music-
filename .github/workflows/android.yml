@@ -30,6 +30,15 @@ jobs:
           java-version: 21
           cache: gradle
 
+      # Keys come from repository secrets (Settings → Secrets and variables → Actions), never from the code.
+      - name: Write build-time config
+        env:
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+        run: |
+          node -e 'const k = (process.env.YOUTUBE_API_KEY || "").trim();
+            require("fs").writeFileSync("www/config.js", "window.TUNELY_CONFIG = " + JSON.stringify({ youtubeApiKey: k }) + ";\n");
+            console.log(k ? "YouTube key: built in" : "YouTube key: not set (listeners add their own)");'
+
       - name: Install and copy web app into Android project
         run: |
           npm ci

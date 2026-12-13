@@ -75,6 +75,11 @@ and albums all work, no setup needed. To **search** inside Tunely, add a free Yo
    (optionally restrict it to the YouTube Data API v3).
 4. Paste it in the YouTube tab and tap **Save**. It's stored only on your device.
 
+**Building a key into the APK** (so people who install it don't need their own): add a repository secret named
+`YOUTUBE_API_KEY` (Settings → Secrets and variables → Actions) and re-run the Android build. The key is written into
+`www/config.js` at build time only, never committed. Anyone with the APK can extract it, and everyone shares its
+daily quota, so restrict it to the YouTube Data API v3. A key a listener saves in the app overrides the built-in one.
+
 The free quota allows about 100 searches a day; playing and pasted links don't use it up. YouTube's rules require
 its player to stay visible while it plays, so a video panel shows while YouTube is the source, and YouTube can't
 keep playing with the app hidden the way radio and other sources can. Some videos (mostly official music videos)
